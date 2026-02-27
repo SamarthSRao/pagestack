@@ -23,6 +23,8 @@ from datetime import datetime
 import io
 
 import requests
+import subprocess
+import shutil
 from bs4 import BeautifulSoup, Comment
 from readability import Document
 from ebooklib import epub
@@ -481,8 +483,24 @@ def build_epub(
     chapters: list[epub.EpubHtml] = []
     image_cache: dict[str, str] = {}
 
-    for idx, url in enumerate(urls, start=1):
-        print(f"\n[{idx}/{len(urls)}] {url}")
+    to_stack = []
+    for url in urls:
+        if url.lower().endswith(".mobi"):
+            print(f"\n[mobi] Detected direct MOBI link: {url}")
+            try:
+                data, ctype = fetch_binary(url, session, timeout)
+                # Save it as a standalone file
+                filename = os.path.basename(urlparse(url).path) or f"downloaded_{uuid.uuid4().hex[:8]}.mobi"
+                with open(filename, "wb") as f:
+                    f.write(data)
+                print(f"  OK    Saved to {filename}")
+            except Exception as exc:
+                print(f"  [error] mobi download failed: {exc}")
+        else:
+            to_stack.append(url)
+
+    for idx, url in enumerate(to_stack, start=1):
+        print(f"\n[{idx}/{len(to_stack)}] {url}")
         try:
             html, final_url = fetch_page(url, session, timeout)
         except Exception as exc:
@@ -535,6 +553,39 @@ def build_epub(
     return len(chapters)
 
 
+def convert_to_mobi(epub_path: str, mobi_path: str):
+    """
+    Convert EPUB to MOBI using ebook-convert (Calibre) or kindlegen.
+    """
+    # Try ebook-convert (Calibre)
+    if shutil.which("ebook-convert"):
+        print(f"Converting {epub_path} to MOBI using Calibre (ebook-convert)...")
+        try:
+            subprocess.run(["ebook-convert", epub_path, mobi_path], check=True)
+            return True
+        except subprocess.CalledProcessError as e:
+            print(f"  [error] Calibre conversion failed: {e}")
+    
+    # Try kindlegen
+    if shutil.which("kindlegen"):
+        print(f"Converting {epub_path} to MOBI using KindleGen...")
+        try:
+            # kindlegen often returns 1 for warnings, 0 for success
+            subprocess.run(["kindlegen", epub_path, "-o", os.path.basename(mobi_path)], check=False)
+            # kindlegen takes the output name, but puts it in the same dir as the input
+            # and might not name it exactly as we want if we pass a full path
+            expected_mobi = epub_path.rsplit(".", 1)[0] + ".mobi"
+            if os.path.exists(expected_mobi) and expected_mobi != mobi_path:
+                shutil.move(expected_mobi, mobi_path)
+            return os.path.exists(mobi_path)
+        except Exception as e:
+            print(f"  [error] KindleGen conversion failed: {e}")
+
+    print("  [error] No conversion tool found (ebook-convert or kindlegen).")
+    print("          Please install Calibre or KindleGen to use MOBI output.")
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="PageStack: Convert a list of URLs to a single EPUB file.",
@@ -551,6 +602,7 @@ def main():
     parser.add_argument("--title", default="", help="Book title (default: auto-generated)")
     parser.add_argument("--author", default="PageStack", help="Author field in EPUB metadata")
     parser.add_argument("--timeout", type=int, default=30, help="HTTP request timeout in seconds")
+    parser.add_argument("--mobi", action="store_true", help="Convert the final output to MOBI")
     args = parser.parse_args()
 
     urls_file = Path(args.urls_file)
@@ -564,23 +616,47 @@ def main():
     print(f"Found {len(urls)} URL(s) in {urls_file}")
 
     book_title = args.title or f"Web Articles — {datetime.now().strftime('%Y-%m-%d')}"
-    output_path = args.output or re.sub(r"[^\w\-.]", "_", book_title) + ".epub"
+    
+    do_mobi = args.mobi or (args.output and args.output.lower().endswith(".mobi"))
+    
+    if do_mobi and not args.output:
+        output_path = re.sub(r"[^\w\-.]", "_", book_title) + ".mobi"
+    else:
+        output_path = args.output or re.sub(r"[^\w\-.]", "_", book_title) + ".epub"
+
+    # If we are doing MOBI conversion, we first need to build the EPUB
+    actual_epub_path = output_path
+    if do_mobi:
+        actual_epub_path = output_path.rsplit(".", 1)[0] + ".epub"
 
     print(f"Output : {output_path}")
+    if do_mobi:
+        print(f"Stage  : Building intermediate EPUB at {actual_epub_path}")
     print(f"Title  : {book_title}")
 
     n = build_epub(
         urls=urls,
-        output_path=output_path,
+        output_path=actual_epub_path,
         title=book_title,
         author=args.author,
         timeout=args.timeout,
     )
 
     if n:
-        size_kb = Path(output_path).stat().st_size // 1024
-        print(f"\nDone! EPUB written to: {output_path}")
-        print(f"  {n}/{len(urls)} articles  |  {size_kb} KB")
+        if do_mobi:
+            success = convert_to_mobi(actual_epub_path, output_path)
+            if success:
+                # Optional: remove the intermediate EPUB
+                # os.remove(actual_epub_path)
+                size_kb = Path(output_path).stat().st_size // 1024
+                print(f"\nDone! MOBI written to: {output_path}")
+                print(f"  {n} articles  |  {size_kb} KB")
+            else:
+                print(f"\nConversion failed. The EPUB is available at: {actual_epub_path}")
+        else:
+            size_kb = Path(output_path).stat().st_size // 1024
+            print(f"\nDone! EPUB written to: {output_path}")
+            print(f"  {n}/{len(urls)} articles  |  {size_kb} KB")
     else:
         sys.exit(1)
 

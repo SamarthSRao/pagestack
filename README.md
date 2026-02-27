@@ -42,6 +42,24 @@ python src/pagestack/main.py examples/urls.txt uber-schemaless.epub \
     --author "Uber Engineering"
 ```
 
+## MOBI Support
+
+PageStack now supports MOBI files in two ways:
+
+### 1. Direct Downloads
+If a URL in your `urls.txt` ends with `.mobi`, PageStack will download it directly as a standalone file instead of trying to process it as a webpage.
+
+### 2. Output Conversion
+You can export your article stack as a MOBI file by using the `--mobi` flag or by specifying an output filename ending in `.mobi`:
+
+```bash
+pagestack urls.txt --mobi
+# OR
+pagestack urls.txt my_book.mobi
+```
+
+**Note:** Converting to MOBI requires either [Calibre](https://calibre-ebook.com/) (`ebook-convert`) or [KindleGen](https://www.amazon.com/gp/feature.html?ie=UTF8&docId=1000765211) to be installed and available in your system's PATH.
+
 ## Publishing on PyPi
 
 ```bash
